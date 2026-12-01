@@ -497,8 +497,8 @@ The dropout variant also has slightly higher test macro-F1 than early stopping a
 Overall, our best return on effort is a defensible preprocessing pipeline, controlled checks of optimization and shortcuts, explicit treatment of imbalance, and early stopping before extra regularization. More complexity adds conditional gains. The shared limits above - one split/seed, small PortScan support and ambiguous input patterns - keep these conclusions specific to this dataset and protocol; they do not explain every failure or establish deployment readiness.
 
 ## Logbook and submission
-
-The current logbook lists **25 executed configurations**, including **11 for Task 5** and **six for Task 6**.  Batch 64 and AdamW lr=0.001 both reuse R12 and are counted once; the current inference code reuses the existing trained model objects. This count describes retained configurations, not a verified historical execution total.
+ 
+The  current logbook lists **25 executed configurations**, including **11 for Task 5** and **six for Task 6**.  Batch 64 and AdamW lr=0.001 both reuse R12 and are counted once; the current inference code reuses the existing trained model objects. This count describes retained configurations, not a verified historical execution total.
 
 - [ ] Report `groupID_lab1.pdf`, maximum 10 pages, with decisions, measured results and reasoning.
 - [ ] Experiment logbook, separate or appendix (outside the page limit).
