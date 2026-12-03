@@ -2,7 +2,7 @@
 
 `[PDF §...]` marks assignment questions. Run numbers match the sequential logbook; notebook labels use configuration names. OC-SVM = One-Class SVM; LOF = Local Outlier Factor; AE = Autoencoder; FPR = false-positive rate (normal flagged as anomalous). "Anomaly" = binary_label 1 (any attack). Macro-F1 is binary (normal vs anomaly) unless stated otherwise.
 
-**Status:** Tasks 1, 2 (2A, 2B, 2C), 3 and 4 (4A, 4B) complete, all in `lab3.ipynb`. Task 5 removed from the assignment. Tasks 6–7 pending.
+**Status:** Tasks 1, 2 (2A, 2B, 2C), 3 and 4 (4A, 4B) complete, all in `lab3.ipynb`. Task 5 removed from the assignment. Task 6 (6A, 6B) complete (runs 15-20). Task 7 pending.
 
 **Knowledge assumptions (global):** labels are used only to build training subsets and to evaluate, never as a supervised signal. Preprocessing is fitted on training data only. The test set is used only where a task explicitly asks for it; any validation set is carved out of train.csv.
 
@@ -395,33 +395,135 @@ LOF is recomputed with the Task 3 selection (`n_neighbors` = 100, known contamin
 
 ### Task 6A - AE on normal data only
 
-**Design decisions (taken before any run; logbook runs 15-18).**
+**Design decisions (taken before any run; logbook runs 15-20).**
 
 | Decision | Choice | Why / alternatives considered |
 | --- | --- | --- |
 | Validation set | The 13,448 normal training connections split **80/20 at random** (seed 42): 80% trains the AE, 20% is the **normal-only validation set** (epochs, learning rate, threshold) | The assignment asks for a normal-only validation set. As for the other methods, detection performance is then measured on the full train.csv and on test. Rejected: 80/20 stratified split of the whole train (it would give a val macro-F1 with attacks, but no other task has one to compare with); 90/10 (only ~13 val points above a 99th-percentile threshold, so the threshold would be noisy). |
-| Architecture | Fully connected **106 → 64 → 32 → b → 32 → 64 → 106**, ReLU in the hidden layers | Shrinking encoder, bottleneck, expanding decoder (assignment requirement). ~19k parameters for ~10.8k training rows: enough non-linearity for the PCA comparison of Task 7, with a low risk of over-fitting. Rejected: one hidden layer per side (with a linear activation it is essentially PCA, which would empty the Task 7 comparison); 106 → 128 → … (the first layer would be *wider* than the input, so the encoder would not shrink). |
+| Architecture | **Compared** (runs 16-18, lr 1e-3, same b = 19): hidden layers 64-32, 96-64-32 and 48 (encoder; decoder mirrored), ReLU. Selected by the lowest normal-only validation MSE: **106 → 48 → 19 → 48 → 106** | The assignment fixes only the shape (shrinking encoder, bottleneck, expanding decoder) and asks to tune epochs and learning rate. We first choose the depth at a common baseline learning rate, then tune the learning rate on the selected depth. Never considered: 106 → 128 → … (the first layer would be *wider* than the input, so the encoder would not shrink). |
 | Bottleneck size b | Smallest number of PCA components (PCA fitted on the normal 80%) reaching **95% explained variance** | Task 7 asks to compare the AE bottleneck with a PCA of the **same number of dimensions** whose components are **chosen from the explained variance**. Choosing b this way satisfies both requirements with one number, and the choice comes from the data. A fixed b (e.g. 8) would force the Task 7 PCA either to ignore the explained variance or to use a different dimension. 90% would reconstruct rare normal patterns badly (more false alarms); 99% would bring the AE close to the identity (attacks reconstructed well too). |
 | Bottleneck activation | **Linear** | The code (the representation reused in Task 7) is unconstrained, positive or negative, like PCA coordinates, so the comparison is fair. With ReLU some code units can stay at 0 for every input ("dead" units), so the effective dimension would be below b. |
 | Output activation | **Sigmoid** | All training features are in [0, 1] after `log1p` + min-max (Task 1.2), the same range as the sigmoid. The AE cannot output impossible values (e.g. −0.3 for a one-hot column). The few test values outside [0, 1] (7, Task 1.2) cannot be reconstructed and add error, which is acceptable for a detector. |
 | Loss and anomaly score | **MSE**; score = per-connection mean squared error over the 106 features | Large deviations weigh a lot, consistent with the Euclidean geometry used by OC-SVM, LOF and K-Means. MAE would down-weight exactly the large deviations a detector should notice; BCE would treat rates and scaled counters as probabilities. |
 | Optimiser, batch | **Adam, batch 256**, kept fixed (**not tuned**) | Adam has no weight decay by default. AdamW would add weight decay (0.01 in PyTorch), i.e. regularisation: an extra hyperparameter, to be introduced only if we observe over-fitting. Batch 256 is a conventional value, not derived from the data (~42 updates per epoch on ~10.8k rows). The assignment asks to tune epochs and learning rate, so the run budget goes there. |
 | Epochs | Train up to **200 epochs**; after each epoch compute the MSE on the normal-only val set; keep the weights of the **epoch with the lowest validation MSE** | Robust to isolated spikes of the validation curve, and the whole learning curve stays visible. Rejected: early stopping with patience (depends on the patience and can stop too early on a noisy curve); a fixed number of epochs read from the curve (needs an extra run to retrain). |
-| Learning rate | Baseline **1e-3** (Adam default). The second value is decided from the run-16 curve: still decreasing at the end → try **1e-2**; noisy/unstable → try **1e-4** | One change per run, each run motivated by the previous result rather than a fixed grid. |
+| Learning rate | Baseline **1e-3** (Adam default) for the architecture comparison. The second value is tested only on the selected architecture and decided from its curve: still decreasing at the end → **1e-2**; noisy/unstable → **1e-4** | One change per run, each run motivated by the previous result rather than a fixed grid. |
 | Threshold | **99th percentile of the reconstruction errors on the normal-only validation set** | Uses only normal data, consistent with the 6A assumption; no attack label is used. It sets ~1% false alarms on unseen normal traffic, the same budget as `nu = 0.01` in Task 2A, so the AE and the OC-SVM are compared under the same policy. With ~2,690 val normals, ~27 points lie above it: stable enough. A sensitivity check on other percentiles may be shown as analysis, but not used to choose. |
 | Device, seeds | **CPU**, seed 42 for PyTorch, data loader and split | The assignment requires the notebook to give the same results when re-executed. CPU with fixed seeds is deterministic; the data are small (seconds per run). |
 
 **Expected test behaviour (reminder from Task 2C).** The 99th-percentile threshold sets ~1% FPR on *training-like* normal traffic only. On test, FPR will very likely be higher. In Task 2C, 39% of normal test traffic (834 of 2,152 connections) was high-rate UDP `private` traffic (median `count` 220, `dst_host_same_src_port_rate` 0.84), almost absent from training normal traffic (1.5%, median `count` 2). The normal-only OC-SVM flagged 67% of it, and test FPR went from 1% to 31%. The AE learns "normal" from the same training file, so these connections will probably have high reconstruction errors too. A test FPR above 1% is then a consequence of the train → test shift, not a defect of the threshold, and must be discussed as such. Check: FP rate of `private` normal connections vs the other normal connections.
 
-**[PDF §6] Architecture, epochs and learning rate (normal-only validation).** *Pending (runs 15-17).*
+**[PDF §6] Architecture, epochs and learning rate (normal-only validation).**
 
-**[PDF §6] Threshold estimation; ECDF of reconstruction errors on normal-validation / full train / test.** *Pending.*
+- **Bottleneck (run 15).** PCA on the 10,758 AE fit normals: 13 / **19** / 37 components for 90 / **95** / 99% explained variance, so **b = 19**. The curve rises steeply over the first ~6 components (78%) and then flattens slowly, with no sharp elbow. The leading components are the service/protocol mix (`http`, `logged_in`, tcp vs udp), the host counters (`dst_host_srv_count`, `dst_host_same_srv_rate`) and SF vs REJ with the `rerror` rates: the same features that separate the classes in Task 1.3.
+- **Architecture (runs 16-18).** Same b = 19, lr 1e-3, ≤ 200 epochs with best-epoch checkpoint, same seed; only the hidden layers change. Criterion: normal-only val MSE. Detection columns are evaluation only (threshold = 99th percentile of each model's val-normal errors).
+
+| Run | Hidden layers | Parameters | Best epoch | **Val MSE** | Train MSE | Gap | Val MSE ep 50 / 100 | Improvement last 50 ep | Fit s | Eval: train macro-F1 | Eval: train ROC-AUC |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 16 | 64-32 | 19,197 | 198 | 0.00355 | 0.00341 | 4% | 0.0058 / 0.0052 | 12% | 13.5 | 0.816 | 0.962 |
+| 17 | 96-64-32 | 38,461 | 195 | 0.00517 | 0.00502 | 3% | 0.0073 / 0.0070 | 24% | 16.3 | 0.808 | 0.963 |
+| **18** | **48** | **12,221** | 200 | **0.00075** | 0.00057 | 31% | 0.0017 / 0.0012 | 20% | 12.0 | 0.895 | 0.982 |
+
+**Selected architecture: 106 → 48 → 19 → 48 → 106 (run 18).** The shallowest network has the lowest validation MSE by a wide margin (4.7× below 64-32, 6.9× below 96-64-32), with the fewest parameters, and converges fastest. The deeper the network, the worse the result at the same learning rate and number of epochs. The problem is close to linear (19 PCA components already explain 95% of the normal variance), so one non-linear layer per side is enough, and extra layers mostly make the optimisation slower. The deep network is still improving the most at the end (−24% over the last 50 epochs): it under-fits rather than over-fits (gap 3%). Limitation: none of the three has fully converged at 200 epochs with lr 1e-3, so the comparison favours the networks that converge faster. The margin is large, however (4.7× between the best and the baseline), and the ranking is monotonic in depth.
+
+- **Learning rate (runs 18-19, on the selected architecture).** Same seed, initial weights and batch order; only the learning rate changes.
+
+| Run | lr | Best epoch | **Val MSE** | Train MSE | Gap | Epoch reaching 0.000753 | Spikes | Fit s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 18 | 1e-3 | 200/200 | 0.000753 | 0.000573 | 31% | 200 | 0 | 12.0 |
+| **19** | **1e-2** | **198/200** | **0.000277** | 0.000235 | 18% | 81 | 1 | 10.0 |
+
+**Selected: lr 1e-2, weights of epoch 198 (run 19).** With lr 1e-3 the curve is smooth but still improving at 200 epochs (−20% over the last 50), so by the rule fixed in advance we tried 1e-2. It ends 2.7× lower, with a smaller gap and a single spike. It is slower at the start, though: worse than lr 1e-3 until about epoch 40, and it reaches the lr-1e-3 level only at epoch 81 (we expected < 50). Over the last 50 epochs the validation MSE oscillates around 0.0003–0.0004 without improving, so the curve is flat and more epochs would not help. The gap (18%) is not harmful over-fitting, because the validation MSE does not turn upward. Limitation: the learning rate was tuned only on the selected architecture, and the architecture was compared only at lr 1e-3.
+
+**[PDF §6] How do we estimate the threshold?**
+
+The 6A detector knows only normal traffic, so the threshold can only come from normal data. We use the **99th percentile of the reconstruction errors on the normal-only validation set: 0.0095**. By construction 1% of unseen training-like normal connections exceed it (val-normal FPR 0.010). This is the same false-alarm budget as `nu = 0.01` in Task 2A. Validation errors are used because the AE has fitted the training normals. Here the 99th percentile on the fit normals is practically the same (0.00949), consistent with no harmful over-fitting. No attack label is used.
+
+| Model | Set | Macro-F1 | FPR | dos | probe | r2l | TN | FP | FN | TP | ROC-AUC |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AE 6A (run 19) | full train | **0.9378** | 0.009 | 0.882 | 0.879 | 0.006 | 13,328 | 120 | 799 | 4,584 | 0.992 |
+| AE 6A (run 19) | test | **0.7526** | 0.325 | 0.820 | 0.846 | n/a | 1,452 | 700 | 634 | 3,040 | 0.877 |
+| OC-SVM 2A (run 1) | full train | 0.9367 | 0.010 | 0.910 | 0.845 | 0.017 | 13,308 | 140 | 796 | 4,587 | — |
+| OC-SVM 2A (run 1) | test | 0.7971 | 0.308 | 0.848 | 0.985 | n/a | 1,489 | 663 | 409 | 3,265 | — |
+
+Sensitivity to the percentile (evaluation only, not used for the choice):
+
+| Percentile of normal val | Threshold | Train macro-F1 | Train FPR | Test macro-F1 | Test FPR |
+| --- | --- | --- | --- | --- | --- |
+| 95% | 0.0006 | 0.950 | 0.041 | 0.810 | 0.420 |
+| **99%** | **0.0095** | 0.938 | 0.009 | 0.753 | 0.325 |
+| 99.9% | 0.0129 | 0.821 | 0.0005 | 0.701 | 0.082 |
+
+The normal validation errors have a long upper tail: the 95th percentile is 16× below the 99th. A lower threshold (95%) would give a better macro-F1 on both train and test, at the price of 4% false alarms on training-like normal traffic instead of 1%. We keep the 99th percentile, decided before looking at detection, so that the AE and the OC-SVM work under the same 1% budget. The table shows that the macro-F1 of the AE depends substantially on this policy.
+
+**[PDF §6] ECDF of reconstruction errors (normal-only validation, full train, test): distribution, where is it higher, why?**
+
+Plot: notebook, Task 6A (left: the three required ECDFs; centre and right: optional per-label ECDFs on train and test; log x-axis).
+
+| Median error | Train | Test |
+| --- | --- | --- |
+| normal | 0.000023 | 0.000158 |
+| dos | 0.0122 | 0.0131 |
+| probe | 0.0217 | 0.0321 |
+| r2l | 0.000138 | n/a |
+
+- **Normal-only validation: the lowest errors.** Most values are around 1e-5–1e-4, with a long tail up to the threshold (1% above it by construction). The AE was trained on this distribution.
+- **Full train: two populations.** The lower ~75% follows the normal curve, then a jump at 1e-3–1e-1, which are the attacks. 25.0% of the train is above the threshold, while the attacks are 28.6%. Split by label:
+  - **dos and probe** are about three orders of magnitude above normal (medians 0.012 and 0.022 vs 0.000023). They differ from normal on many features at once (Task 1.3: no payload, not logged in, high `count`, SYN or REJ errors, many services), which the AE never saw. Recall: dos 0.882 (SYN-flood 0.904, other dos 0.853); probe ICMP 0.964 and TCP 0.981, but **UDP probe only 0.289**.
+  - **r2l** lies in between (median 0.000138, ~6× normal) but almost entirely below the threshold (recall 0.006). As the heatmaps showed, it is the class closest to normal (logged-in `ftp`/`ftp_data` sessions with normal-like bytes). Same result as the OC-SVM.
+- **Test: the highest errors.** 64.2% of the test is above the threshold: 63% of it is attacks, but normal traffic has also moved. The median error of normal test connections is **7× the training one** (0.000158 vs 0.000023). This is the train → test shift found in Task 2C. The 834 UDP `private` normal connections have a median error of 0.0100, right at the threshold, and **70.5% of them are flagged**. They make up **84% of the test false positives**. The other normal connections have a median of 0.000053 and 8.5% flagged. Test FPR is therefore 32.5%, not 1%. As expected in the design note, this is a consequence of the shift, not of the threshold.
+
+**Which attacks are missed on test.** 465/2,577 dos and 169/1,097 probe.
+- *dos*: mainly the http group the OC-SVM also missed (378 http, 307 of them with `src_bytes` = 54,540, logged in, with a response): in the traffic features they look like a normal web session, and the attack is in the payload. In addition, 150 zero-byte dos connections with flags S0/REJ (SYN-flood recall on test 0.850, other dos 0.811).
+- *probe*: UDP, service `other` (121) and `private` (43); test UDP probe recall 0.446. ICMP and TCP probe are almost all detected (0.972 / 0.998).
+
+**AE vs OC-SVM (same 1% budget on normal traffic).**
+- **Equivalent on the training data** (macro-F1 0.938 vs 0.937, FPR 0.9% vs 1.0%), with excellent ranking (ROC-AUC 0.992).
+- **Worse on test** (0.753 vs 0.797). False alarms are similar (700 vs 663): both learn "normal" from the same training file, so the shift in normal test traffic affects both. The difference is in the missed attacks (634 vs 409): the AE detects less UDP probe (0.45) and part of the SYN-flood dos, which the OC-SVM boundary leaves outside.
 
 *Note on the ECDF plots.* The assignment asks for the ECDF of the reconstruction errors on three sets: normal-only validation, full train, test. We also add a **per-label ECDF** (one curve each for normal / dos / probe / r2l, on train and on test). This plot is **not required and can be omitted** if the report needs space. We include it because the aggregate train and test curves mix normal traffic and attacks. The per-label curves show *which* classes lie above the threshold and by how much, which is what we need to answer "where are the errors higher, and why" and to link the result to the Task 1.3 heatmaps. Labels are only used to colour the curves; they do not enter the model or the threshold.
 
 ### Task 6B - AE on normal + anomalies
 
-**[PDF §6] Test comparison of the two AEs and explanation.** *Pending.*
+**Design decisions (taken before the run; logbook run 20).**
+
+| Decision | Choice | Why / alternatives considered |
+| --- | --- | --- |
+| Training data | The **same 10,758 normal rows as 6A + all 5,383 training attacks**: 16,141 rows, contamination **c = 0.334** | Adding the attacks is the only difference from 6A, so the comparison isolates the effect of the training data. c is higher than the 0.286 of train.csv because the 20% normal validation rows of 6A stay out. Rejected: the whole train.csv (more realistic, but the normal rows would differ from 6A); an extra 10% subset as in Task 2B (one more run, not asked). |
+| Epochs | **Fixed to 198**, the best epoch of the 6A model; last weights kept | In 6B the normal rows cannot be identified, so no normal-only validation set exists. A validation split of the contaminated data would remove rows from the 6B set (breaking "6A + attacks") and its loss would reward the epochs in which the AE also reconstructs the attacks. Limitation: in a real unlabelled setting this number would not be known; it is a hyperparameter transferred from 6A. Reusing the 6A normal-only validation set was rejected: it uses knowledge (which rows are normal) the 6B scenario assumes we do not have. |
+| Other hyperparameters | **As the 6A model (run 19)**: 106-48-19, lr 1e-2, Adam, batch 256, MSE, sigmoid output, same seed | The assignment asks which model is better and why: with everything else fixed, the answer can only come from the training data. Recomputing b with a PCA on contaminated data would change two things at once. |
+| Threshold | **Known contamination**: flag the top 33.4% training errors (threshold = 66.7th percentile of the 6B training errors) | Same knowledge assumption as Task 2B, 3 and 4 (the assignment: "the aggregate contamination rate may be known"), so all contaminated detectors are compared under the same assumption. Computed on the training errors because no validation set exists, as `nu` in Task 2B. Rejected: an unknown-contamination prior (e.g. 5%), not asked in 6B and an extra assumption to justify; the 6A threshold (it comes from clean normal data, which 6B does not have). |
+
+**[PDF §6] Results of both AEs (full train and test).**
+
+| Model | Set | Macro-F1 | FPR | dos | probe | r2l | TN | FP | FN | TP | ROC-AUC |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| AE 6A (run 19), normal only | full train | 0.9378 | 0.009 | 0.882 | 0.879 | 0.006 | 13,328 | 120 | 799 | 4,584 | 0.992 |
+| AE 6B (run 20), normal + anomalies | full train | 0.5900 | 0.272 | 0.308 | 0.651 | 0.525 | 9,789 | 3,659 | 2,900 | 2,483 | 0.654 |
+| AE 6A (run 19), normal only | **test** | **0.7526** | 0.325 | 0.820 | 0.846 | n/a | 1,452 | 700 | 634 | 3,040 | 0.877 |
+| AE 6B (run 20), normal + anomalies | **test** | 0.5391 | 0.545 | 0.605 | 0.675 | n/a | 980 | 1,172 | 1,376 | 2,298 | 0.610 |
+
+Thresholds: 6A 0.0095 (99th percentile of normal-only val errors); 6B **0.000087** (66.7th percentile of its training errors). Run 20: train MSE 0.00069 at epoch 198, fit 15.6 s. Confusion matrices: notebook, Task 6B.
+
+**[PDF §6] Which model performs best, and why?**
+
+**The AE trained on normal data only (6A, run 19)**, by a wide margin on both sets: test macro-F1 0.753 vs 0.539, test ROC-AUC 0.877 vs 0.610.
+
+- **The 6B AE learns to reconstruct the attacks.** DoS and probe are a third of its training data and are highly repetitive (Task 1.3: zero bytes, high `count`, same host, SYN or REJ errors). An AE minimises the reconstruction error of *all* its training data, so it spends part of its capacity on these patterns too. Median errors, 6A → 6B:
+
+| Label | 6A train | 6B train | Ratio | 6A test | 6B test |
+| --- | --- | --- | --- | --- | --- |
+| normal | 0.000023 | 0.000037 | 0.6× (higher in 6B) | 0.000158 | 0.000104 |
+| dos | 0.0122 | **0.000055** | **222×** | 0.0131 | 0.000126 |
+| probe | 0.0217 | **0.000108** | **200×** | 0.0321 | 0.000163 |
+| r2l | 0.000138 | 0.000090 | 1.5× | n/a | n/a |
+
+  In 6A dos and probe errors were about three orders of magnitude above normal traffic. In 6B they are at the same level as normal traffic (dos even below it), and normal traffic is reconstructed slightly *worse* than in 6A, because part of the capacity of the small network now goes to the attacks. The reconstruction error no longer measures "how different from normal traffic", but "how different from the training data", and the training data include the attacks. The ROC-AUC confirms it: the ranking of 6B is close to random (0.65 on train, 0.61 on test), independently of the threshold.
+- **The threshold makes it worse.** Since attacks and normal traffic now have similar errors, the 33.4% of training points with the highest error are not the attacks. Only **46%** of the flagged training points are attacks, so the threshold (0.000087, about 100× below the 6A one) falls inside the normal error distribution: FPR 27% on the full train. On test it flags 75% of the shifted UDP `private` normal traffic and 42% of the other normal connections: **test FPR 54%**. R2L recall rises (0.006 → 0.525) only because the threshold is so low, not because R2L is recognised.
+- **Hypothesis (logbook run 20): confirmed.** Attack errors fell by two orders of magnitude, FPR is well above 10%, and the full-train macro-F1 is ≈ 0.6.
+- **Same lesson as Task 2B, stronger.** With all training attacks, the OC-SVM with known contamination reached 0.740 on the full train, while the AE gets 0.590. The OC-SVM can still leave a fraction `nu` of the points outside its boundary. The AE has no such mechanism: it simply learns to reconstruct whatever it is trained on, attacks included. The more flexible the model, the more the knowledge "this training data is clean" matters.
+
+Plots: notebook, Task 6B (training loss 6A vs 6B, confusion matrices, optional per-label ECDF of the 6B errors with both thresholds).
 
 ## Task 7 - PCA vs Autoencoder bottleneck
 
@@ -441,7 +543,7 @@ LOF is recomputed with the Task 3 selection (`n_neighbors` = 100, known contamin
 
 ## Logbook and submission
 
-The current logbook lists **14 retained runs** (budget ~25): Task 2 runs 1-7, Task 3 runs 8-9, Task 4 runs 10-14. Task 2C (test evaluation of runs 1, 3, 6), 4A-det and 4B-LOF use no budget.
+The current logbook lists **20 retained runs** (budget ~25): Task 2 runs 1-7, Task 3 runs 8-9, Task 4 runs 10-14, Task 6 runs 15-20 (Task 7 planned: ~21-23). Task 2C (test evaluation of runs 1, 3, 6), 4A-det and 4B-LOF use no budget.
 
 - [ ] Report `groupID_lab3.pdf`, maximum 10 pages, with decisions, measured results and reasoning.
 - [ ] Experiment logbook, separate or appendix (outside the page limit).
